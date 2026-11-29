@@ -64,9 +64,12 @@ public static partial class MacroAssembler
             {
                 if (i.Line >= 0 && !string.IsNullOrWhiteSpace(i.SourceFilename))
                 {
-                    if (!lookup.Contains(i.SourceFilename))
+                    // paths match the way the file system does (Windows ignores case), as a cached binary can have
+                    // been built from the same file under different casing, eg "c:\" from VS Code
+                    var index = lookup.FindIndex(j => BuildNames.SamePath(j, i.SourceFilename));
+                    if (index < 0)
                     {
-                        var f = _buildState.SourceFiles.FirstOrDefault(j => j.Path == i.SourceFilename);
+                        var f = _buildState.SourceFiles.FirstOrDefault(j => BuildNames.SamePath(j.Path, i.SourceFilename));
 
                         if (f == null)
                             throw new ImportParseException($"Cannot find file {i.SourceFilename} in build state, referenced in {parent.Name}, need a rebuild?");
@@ -80,7 +83,7 @@ public static partial class MacroAssembler
                         continue;
                     }
 
-                    parentMap.Add(new ParentSourceMapReference(i.Line, lookup.IndexOf(i.SourceFilename)));
+                    parentMap.Add(new ParentSourceMapReference(i.Line, index));
                     continue;
 
                 }
