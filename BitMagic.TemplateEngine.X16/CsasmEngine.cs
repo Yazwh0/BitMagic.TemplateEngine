@@ -17,6 +17,8 @@ public static class CsasmEngine
             // imbedded csharp, eg lda @( csharp_variable ) - https://stackoverflow.com/questions/17003799/what-are-regular-expression-balancing-groups
             .WithCSharpInline(new Regex(@"(?<csharp>(@[^\s](?:[^\(\)]|(?<open>\()|(?<-open>\)))+(?(open)(?!))\)))", RegexOptions.Compiled), new Regex(@"(@\()(?<csharp>(.*))(\))", RegexOptions.Compiled))
             .WithCSharpRawVariablePrefix("@")
+            // messages have expressions for the debugger in them, eg .log "A is {CPU.A}"
+            .WithLiteralBraces(new Regex(@"^\.(?i:log|exception)\b", RegexOptions.Compiled))
             .WithBeautifier(Beautify)
             //.WithNamespace("BM = BitMagic.TemplateEngine.X16.Helper")
             //.WithAssembly(typeof(Helper).Assembly)
