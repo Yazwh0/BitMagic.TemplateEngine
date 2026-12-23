@@ -24,6 +24,7 @@ namespace BitMagic.TemplateEngine
         private readonly string[] _namespaces;
         private readonly Assembly[] _assemblies;
         private readonly string[] _variablePrefixes;
+        private readonly Regex[] _literalBraces;
 
         public string TemplateName { get; }
         public bool RequiresTidyup { get; }
@@ -32,13 +33,14 @@ namespace BitMagic.TemplateEngine
         public IEnumerable<Assembly> Assemblies => _assemblies;
 
         internal TemplateEngine(string name, IEnumerable<Regex> lineParsers, IEnumerable<(Regex Search, Regex Substitute)> inLineParsers,
-            Func<ISourceResult, ISourceResult> beautify, IEnumerable<string> namespaces, IEnumerable<Assembly> assemblies, IEnumerable<string> variablePrefixs, bool requiresTidyup = false, string tidyMarker = "")
+            Func<ISourceResult, ISourceResult> beautify, IEnumerable<string> namespaces, IEnumerable<Assembly> assemblies, IEnumerable<string> variablePrefixs, IEnumerable<Regex> literalBraces, bool requiresTidyup = false, string tidyMarker = "")
         {
             TemplateName = name;
             _namespaces = namespaces.ToArray();
             _lineParsers = lineParsers.ToArray();
             _inLineCSharp = inLineParsers.ToArray();
             _variablePrefixes = variablePrefixs.ToArray();
+            _literalBraces = literalBraces.ToArray();
 
             _assemblies = assemblies.ToArray();
             _beautify = beautify;
@@ -117,7 +119,7 @@ namespace BitMagic.TemplateEngine
 
         public string ProcessAsmLine(string input, int lineNumber, string sourceFile)
         {
-            var output = input;
+            var output = _literalBraces.Any(i => i.IsMatch(input)) ? EscapeBraces(input) : input;
 
             foreach(var r in _inLineCSharp)
             {
@@ -147,6 +149,23 @@ namespace BitMagic.TemplateEngine
             output = output.Replace("\"", "\"\"");
 
             return $"BitMagic.TemplateEngine.Objects.Template.WriteLiteral($@\"{output}\", {lineNumber}, @\"{sourceFile}\");";
+        }
+
+        // Doubles the braces so they come out as they are, other than in the inline C#.
+        private string EscapeBraces(string input)
+        {
+            var csharp = _inLineCSharp.SelectMany(i => i.Search.Matches(input)).ToArray();
+            var sb = new StringBuilder();
+
+            for (var i = 0; i < input.Length; i++)
+            {
+                sb.Append(input[i]);
+
+                if (input[i] is '{' or '}' && !csharp.Any(m => i >= m.Index && i < m.Index + m.Length))
+                    sb.Append(input[i]);
+            }
+
+            return sb.ToString();
         }
 
         public string ProcessVariableLine(string input, int lineNumber, string sourceFile)

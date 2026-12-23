@@ -14,6 +14,8 @@ public interface ITemplateEngineBuilder
     public ITemplateEngineBuilder WithNamespace(string namespaceLine);
     public ITemplateEngineBuilder WithAssembly(Assembly assembly);
     public ITemplateEngineBuilder WithCSharpRawVariablePrefix(string variable);
+    /// <summary>Lines whose { } are part of the line, rather than C# to put a value in for.</summary>
+    public ITemplateEngineBuilder WithLiteralBraces(Regex search);
 }
 
 public static class TemplateEngineBuilder
@@ -35,6 +37,7 @@ public class TemplateEngineBuilderStep : ITemplateEngineBuilder
     internal List<string> _namespaces = new();
     internal List<Assembly> _assemblies = new();
     internal List<string> _prefixes = new();
+    internal List<Regex> _literalBraces = new();
 
     internal TemplateEngineBuilderStep(string name)
     {
@@ -84,8 +87,14 @@ public class TemplateEngineBuilderStep : ITemplateEngineBuilder
         return this;
     }
 
+    public ITemplateEngineBuilder WithLiteralBraces(Regex search)
+    {
+        _literalBraces.Add(search);
+        return this;
+    }
+
     public ITemplateEngine Build()
     {
-        return new TemplateEngine(_name, _asmLines, _csharpLines, _beautify, _namespaces, _assemblies, _prefixes, _requiresTidyup, _tidyMarker);
+        return new TemplateEngine(_name, _asmLines, _csharpLines, _beautify, _namespaces, _assemblies, _prefixes, _literalBraces, _requiresTidyup, _tidyMarker);
     }
 }
