@@ -49,6 +49,12 @@
     </Content>
   </ItemGroup>
 
+  <!-- the Library folder (BM.bmasm and the rest) is copied to the output of projects that use the package too, as it
+       is to this one: bmasm files import from it, next to the program -->
+  <ItemGroup>
+    <Content Update="Library\**" PackageCopyToOutput="true" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.7.0" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.0" />
