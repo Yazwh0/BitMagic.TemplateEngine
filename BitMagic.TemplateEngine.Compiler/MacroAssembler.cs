@@ -192,7 +192,7 @@ public static partial class MacroAssembler
 
             if (string.IsNullOrWhiteSpace(sourceFilename) && string.IsNullOrWhiteSpace(Path.GetDirectoryName(importFilename)))
             {
-                var thisPath = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "", "library", importFilename));
+                var thisPath = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "", "Library", importFilename));
                 searched.Add(thisPath);
                 if (File.Exists(thisPath))
                 {
@@ -296,7 +296,7 @@ public static partial class MacroAssembler
 
             if (string.IsNullOrWhiteSpace(sourceFilename) && string.IsNullOrWhiteSpace(Path.GetDirectoryName(includeFilename.Value)))
             {
-                var thisPath = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "", "library", includeFilename.Value));
+                var thisPath = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "", "Library", includeFilename.Value));
                 searched.Add(thisPath);
                 if (File.Exists(thisPath))
                     sourceFilename = thisPath;
