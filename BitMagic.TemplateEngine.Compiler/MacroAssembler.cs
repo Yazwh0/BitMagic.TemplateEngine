@@ -7,6 +7,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Emit;
 using Newtonsoft.Json;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -16,34 +17,64 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace BitMagic.TemplateEngine.Compiler;
 
 public static partial class MacroAssembler
 {
+    // Builds can run at the same time, apart from these.
+
+    // Running a template, as its output, libraries, console and current folder are shared. It's short, most of a build is compiling.
+    private static readonly SemaphoreSlim _runLock = new(1, 1);
+    // each file in the bin folder
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> _binaryLocks = new(StringComparer.OrdinalIgnoreCase);
+    // NuGet packages are extracted to the bin folder
+    private static readonly SemaphoreSlim _nugetLock = new(1, 1);
+
+    private static async Task<IDisposable> Lock(SemaphoreSlim semaphore)
+    {
+        await semaphore.WaitAsync();
+        return new LockReleaser(semaphore);
+    }
+
+    private sealed class LockReleaser(SemaphoreSlim semaphore) : IDisposable
+    {
+        public void Dispose() => semaphore.Release();
+    }
+
     public static async Task<ProcessResult> ProcessFile(this ITemplateEngine engine, SourceFileBase source, string filename, TemplateOptions options, IEmulatorLogger logger)
     {
         if (string.IsNullOrWhiteSpace(options.BinFolder))
             options.BinFolder = "bin";
 
-        if (!Directory.Exists(options.BinFolder))
+        string currentFolder;
+
+        // a template can change the current folder while it runs, so read it when none are
+        using (await Lock(_runLock))
         {
-            Directory.CreateDirectory(options.BinFolder);
-            logger.LogLine($"  Creating output folder '{Path.GetFullPath(options.BinFolder)}'");
+            currentFolder = Directory.GetCurrentDirectory();
+            filename = filename.FixFilename();
         }
 
-        filename = filename.FixFilename();
+        var binFolder = Path.GetFullPath(options.BinFolder, currentFolder);
+
+        if (!Directory.Exists(binFolder))
+        {
+            Directory.CreateDirectory(binFolder);
+            logger.LogLine($"  Creating output folder '{binFolder}'");
+        }
 
         var header = GetFileHeader(source.Content);
         if (header != null)
             throw SourceError(filename, header.LineIndex, $"A 'file {header.Kind}' file can't be built on its own. Import it from the main file.");
 
-        var buildState = new GlobalBuildState(Path.GetFullPath(options.BinFolder), options);
+        var buildState = new GlobalBuildState(binFolder, currentFolder, options);
 
         // so a library that imports the main file is caught as circular
         if (source.ActualFile)
-            buildState.Importing.Add(Path.GetFullPath(filename).FixFilename());
+            buildState.Importing.Add(buildState.FullPath(filename).FixFilename());
 
         var toReturn = await ProcessFile(engine, source, filename, options, logger, buildState);
 
@@ -70,7 +101,7 @@ public static partial class MacroAssembler
         var (@namespace, classname, assemblyName) = GetAssemblyName(source, lines);
 
         // before anything is built or loaded, as a clashing name would load the other file's cached binary
-        var sourcePath = Path.GetFullPath(filename).FixFilename();
+        var sourcePath = buildState.FullPath(filename).FixFilename();
         var clash = buildState.Names.Register(sourcePath, $"{@namespace}.{classname}");
         if (clash != null)
         {
@@ -79,7 +110,19 @@ public static partial class MacroAssembler
             throw SourceError(filename, libraryLine, clash);
         }
 
-        var (requireBuild, binaryFilename) = await RequiresBuild(engine, source, filename, lines, assemblyName, options, logger, buildState, indent);
+        var importsBuilt = await BuildImports(engine, source, filename, lines, options, logger, buildState, indent);
+
+        var binaryFilename = Path.Combine(buildState.BinaryFolder, assemblyName);
+
+        // One build at a time checks, builds and saves a file, so another that needs it waits and then loads it. It's
+        // taken after the imports are built, so a build only ever holds one. Code that isn't from a file, eg a unit
+        // test's, is never loaded from the bin folder, so only needs it to save.
+        var binaryLock = _binaryLocks.GetOrAdd(binaryFilename, _ => new SemaphoreSlim(1, 1));
+        var lockBuild = source.ActualFile || options.SaveGeneratedTemplate || options.SavePreGeneratedTemplate;
+
+        using var building = lockBuild ? await Lock(binaryLock) : null;
+
+        var requireBuild = RequiresBuild(importsBuilt, source, filename, lines, binaryFilename, logger, buildState, indent);
 
         byte[] assemblyData;
         if (requireBuild)
@@ -90,8 +133,10 @@ public static partial class MacroAssembler
 
             assemblyData = CreateAssembly(templateDefinition, assemblyName, engine, logger, buildState, indent);
 
-            if (Directory.Exists(options.BinFolder))
+            if (Directory.Exists(buildState.BinaryFolder))
             {
+                using var saving = lockBuild ? null : await Lock(binaryLock);
+
                 FileCache.SetFileData(binaryFilename, assemblyData);
 
                 buildState.BinaryFilenames.Add(binaryFilename);
@@ -100,7 +145,7 @@ public static partial class MacroAssembler
             }
             else
             {
-                throw new TemplateBuildException($"Output bin folder '{options.BinFolder}' does not exist.");
+                throw new TemplateBuildException($"Output bin folder '{buildState.BinaryFolder}' does not exist.");
             }
         }
         else
@@ -160,8 +205,10 @@ public static partial class MacroAssembler
         return (@namespace, className, $"{@namespace}.{className}.dll");
     }
 
-    private static async Task<(bool Rebuild, string BinaryFilename)> RequiresBuild(ITemplateEngine engine, ISourceFile source, string filename, IReadOnlyList<string> lines,
-        string contentAssemblyName, TemplateOptions options, IEmulatorLogger logger, GlobalBuildState buildState, string indent)
+    /// <summary>
+    /// Builds or loads the files this one imports. Returns true if this one has to be built, as one of them was.
+    /// </summary>
+    private static async Task<bool> BuildImports(ITemplateEngine engine, ISourceFile source, string filename, IReadOnlyList<string> lines, TemplateOptions options, IEmulatorLogger logger, GlobalBuildState buildState, string indent)
     {
         bool newBuild = options.Rebuild;
         // check if there are any imports which could need building, including the view a 'file <kind>' file uses
@@ -172,19 +219,19 @@ public static partial class MacroAssembler
             var searched = new List<string>();
 
             // check if its an absolute path               
-            if (File.Exists(importFilename))
+            if (File.Exists(buildState.FullPath(importFilename)))
             {
-                sourceFilename = importFilename;
+                sourceFilename = buildState.FullPath(importFilename);
             }
             else
             {
-                searched.Add(Path.GetFullPath(importFilename));
+                searched.Add(buildState.FullPath(importFilename));
             }
 
             // check if its relative to the source file, if the source file is real
             if (string.IsNullOrWhiteSpace(sourceFilename) && !string.IsNullOrWhiteSpace(source.Path))
             {
-                var thisPath = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source.Path), importFilename));
+                var thisPath = buildState.FullPath(Path.Combine(Path.GetDirectoryName(source.Path), importFilename));
                 searched.Add(thisPath);
                 if (File.Exists(thisPath))
                     sourceFilename = thisPath;
@@ -251,6 +298,12 @@ public static partial class MacroAssembler
             }
         }
 
+        return newBuild;
+    }
+
+    private static bool RequiresBuild(bool newBuild, ISourceFile source, string filename, IReadOnlyList<string> lines, string binaryFilename, IEmulatorLogger logger,
+        GlobalBuildState buildState, string indent)
+    {
         var maxImportTouchDate = DateTime.MinValue;
 
         foreach (var line in lines.Where(i => i.Trim().StartsWith("include")))
@@ -276,19 +329,19 @@ public static partial class MacroAssembler
             var searched = new List<string>();
 
             // check if its an absolute path               
-            if (File.Exists(includeFilename.Value))
+            if (File.Exists(buildState.FullPath(includeFilename.Value)))
             {
-                sourceFilename = includeFilename.Value;
+                sourceFilename = buildState.FullPath(includeFilename.Value);
             }
             else
             {
-                searched.Add(Path.GetFullPath(includeFilename.Value));
+                searched.Add(buildState.FullPath(includeFilename.Value));
             }
 
             // check if its relative to the source file, if the source file is real
             if (string.IsNullOrWhiteSpace(sourceFilename) && !string.IsNullOrWhiteSpace(source.Path))
             {
-                var thisPath = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(source.Path), includeFilename.Value));
+                var thisPath = buildState.FullPath(Path.Combine(Path.GetDirectoryName(source.Path), includeFilename.Value));
                 searched.Add(thisPath);
                 if (File.Exists(thisPath))
                     sourceFilename = thisPath;
@@ -313,36 +366,44 @@ public static partial class MacroAssembler
                 maxImportTouchDate = lastChange;
         }
 
-        var binaryFilename = Path.Combine(options.BinFolder, contentAssemblyName);
-
         if (newBuild)
-            return (true, binaryFilename);
+            return true;
 
         if (!source.ActualFile)
-            return (true, binaryFilename);
+            return true;
 
         if (!File.Exists(binaryFilename))
-            return (true, binaryFilename);
+            return true;
+
+        // an import another build has rebuilt since this was
+        foreach (var (importFilename, _) in GetImportFilenames(lines))
+        {
+            var importClass = buildState.FilenameToClassname[buildState.ImportToFilename[(filename, importFilename)]];
+            var importBuilt = FileCache.GetLastWriteTimeUtc(Path.Combine(buildState.BinaryFolder, importClass + ".dll"));
+
+            if (importBuilt > maxImportTouchDate)
+                maxImportTouchDate = importBuilt;
+        }
 
         var dependants = ReadDependants(binaryFilename);
 
         if (dependants?.BuiltBy != BuildIdentity)
         {
             logger.LogLine($"{indent}'{Path.GetFileNameWithoutExtension(binaryFilename)}' was built by a different version of BitMagic.");
-            return (true, binaryFilename);
+            return true;
         }
 
         // eg the file has moved, or the bin folder is shared with another project that has a file with this name
-        if (!BuildNames.SamePath(dependants.Source, Path.GetFullPath(filename).FixFilename()))
+        if (!BuildNames.SamePath(dependants.Source, buildState.FullPath(filename).FixFilename()))
         {
             logger.LogLine($"{indent}'{Path.GetFileNameWithoutExtension(binaryFilename)}' was built from a different file.");
-            return (true, binaryFilename);
+            return true;
         }
 
         var binaryWriteTime = FileCache.GetLastWriteTimeUtc(binaryFilename);
-        var sourceWritetime = FileCache.GetLastWriteTimeUtc(source.Path);
+        var sourceWritetime = FileCache.GetLastWriteTimeUtc(buildState.FullPath(source.Path));
 
-        return (binaryWriteTime < sourceWritetime || binaryWriteTime < maxImportTouchDate, binaryFilename);
+        return binaryWriteTime < sourceWritetime || binaryWriteTime < maxImportTouchDate;
     }
 
     private const int MaxImportDepth = 64;
@@ -582,7 +643,7 @@ public static partial class MacroAssembler
                     throw new IncludeParseException($"Incorrect syntax in '{line}' blank includename");
 
                 var baseDir = Path.GetDirectoryName(filename);
-                var fullPath = Path.Combine(baseDir, includeName.Value);
+                var fullPath = buildState.FullPath(Path.Combine(baseDir, includeName.Value));
 
                 if (!File.Exists(fullPath))
                     throw new IncludeParseException($"Cannot find file '{fullPath}'");
@@ -668,6 +729,7 @@ public static partial class MacroAssembler
                 if (version.StartsWith('"') && version.EndsWith('"'))
                     version = version[1..^1];
 
+                using var downloading = await Lock(_nugetLock);
                 var files = await NugetManager.DownloadNugetPackage(buildState.BinaryFolder, name, version, logger);
 
                 foreach (var i in files)
@@ -795,11 +857,19 @@ public static partial class MacroAssembler
         public List<string> BinaryFilenames { get; } = new();
         public List<SourceFileBase> SourceFiles { get; } = new();
         public string BinaryFolder { get; }
+        // the current folder when the build started
+        public string CurrentFolder { get; }
         public TemplateOptions Options { get; }
         public BuildNames Names { get; }
-        public GlobalBuildState(string binaryFolder, TemplateOptions options)
+        /// <summary>
+        /// Use this rather than Path.GetFullPath, as another build's template can be running with a different current folder.
+        /// </summary>
+        public string FullPath(string path) => Path.GetFullPath(path, CurrentFolder);
+
+        public GlobalBuildState(string binaryFolder, string currentFolder, TemplateOptions options)
         {
             BinaryFolder = binaryFolder;
+            CurrentFolder = currentFolder;
             Options = options;
             Names = options.Names ?? new BuildNames(options.BasePath);
         }
@@ -983,7 +1053,7 @@ public static partial class MacroAssembler
 
     internal static string FindFile(string filename, GlobalBuildState buildState)
     {
-        var f = Path.Combine(buildState.Options.BasePath, filename);
+        var f = buildState.FullPath(Path.Combine(buildState.Options.BasePath, filename));
         if (File.Exists(f))
             return f;
 
@@ -991,8 +1061,9 @@ public static partial class MacroAssembler
         if (File.Exists(f))
             return f;
 
-        if (File.Exists(filename))
-            return filename;
+        f = buildState.FullPath(filename);
+        if (File.Exists(f))
+            return f;
 
         throw new AssemblyFileNotFoundException(filename);
     }
@@ -1030,7 +1101,10 @@ public static partial class MacroAssembler
         }
 
         // a bare filename is in the current folder
-        var sourcePath = Path.GetFullPath(Path.GetDirectoryName(sourceFilename) is { Length: > 0 } directory ? directory : ".");
+        var sourcePath = buildState.FullPath(Path.GetDirectoryName(sourceFilename) is { Length: > 0 } directory ? directory : ".");
+
+        // held to the end of the method
+        using var running = await Lock(_runLock);
 
         var currentDirector = Directory.GetCurrentDirectory();
 
@@ -1205,8 +1279,10 @@ public class CustomAssemblyLoadContext : AssemblyLoadContext
     public bool HasLoadedAssemblyFromFile(string filePath)
     {
         var fileName = Path.GetFileNameWithoutExtension(filePath);
+        var withExtension = Path.GetFileName(filePath); // the ones built here have the .dll in their name
 
         return Assemblies.Any(a =>
-            string.Equals(a.GetName().Name, fileName, StringComparison.OrdinalIgnoreCase));
+            string.Equals(a.GetName().Name, fileName, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(a.GetName().Name, withExtension, StringComparison.OrdinalIgnoreCase));
     }
 }
