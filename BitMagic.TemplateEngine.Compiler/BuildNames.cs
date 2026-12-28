@@ -40,10 +40,13 @@ public sealed class BuildNames
     /// </summary>
     internal string? Register(string sourcePath, string libraryName)
     {
-        if (_libraries.TryGetValue(libraryName, out var other) && !SamePath(other, sourcePath))
-            return $"'{Show(other)}' and '{Show(sourcePath)}' both build as '{libraryName}'. Rename one, or give it a 'library' name.";
+        lock (_libraries)
+        {
+            if (_libraries.TryGetValue(libraryName, out var other) && !SamePath(other, sourcePath))
+                return $"'{Show(other)}' and '{Show(sourcePath)}' both build as '{libraryName}'. Rename one, or give it a 'library' name.";
 
-        _libraries[libraryName] = sourcePath;
+            _libraries[libraryName] = sourcePath;
+        }
 
         return null;
     }
@@ -56,10 +59,13 @@ public sealed class BuildNames
     {
         var path = outputPath.Replace('\\', '/').TrimStart('/');
 
-        if (_outputs.TryGetValue(path, out var other) && !SamePath(other, sourcePath))
-            return $"'{Show(other)}' and '{Show(sourcePath)}' both write '{path}'. Give one of them a different output filename.";
+        lock (_outputs)
+        {
+            if (_outputs.TryGetValue(path, out var other) && !SamePath(other, sourcePath))
+                return $"'{Show(other)}' and '{Show(sourcePath)}' both write '{path}'. Give one of them a different output filename.";
 
-        _outputs[path] = sourcePath;
+            _outputs[path] = sourcePath;
+        }
 
         return null;
     }
