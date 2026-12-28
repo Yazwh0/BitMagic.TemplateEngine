@@ -131,7 +131,7 @@ public static partial class MacroAssembler
 
             var templateDefinition = await CreateTemplate(engine, lines, filename, buildState, logger, @namespace, classname, isLibrary);
 
-            assemblyData = CreateAssembly(templateDefinition, assemblyName, engine, logger, buildState, indent);
+            assemblyData = CreateAssembly(templateDefinition, lines, assemblyName, engine, logger, buildState, indent);
 
             if (Directory.Exists(buildState.BinaryFolder))
             {
@@ -878,7 +878,7 @@ public static partial class MacroAssembler
     // used to map the generated code to the original file, eg for error reporting.
     internal record struct TemplateMap(int GeneratedLine, int OriginalLine);
 
-    private static byte[] CreateAssembly(PreProcessResult content, string contentAssemblyName, ITemplateEngine engine, IEmulatorLogger logger, GlobalBuildState buildState, string indent)
+    private static byte[] CreateAssembly(PreProcessResult content, IReadOnlyList<string> source, string contentAssemblyName, ITemplateEngine engine, IEmulatorLogger logger, GlobalBuildState buildState, string indent)
     {
         var toProcess = content.Content;
 
@@ -1010,12 +1010,32 @@ public static partial class MacroAssembler
                 });
             }
 
+            ExplainErrors(toThrow.Errors, source, engine);
+
             throw toThrow;
         }
 
         memoryStream.Position = 0;
 
         return memoryStream.ToArray();
+    }
+
+    // Where an error is on a line that was never meant to be C#, eg an opcode the CPU doesn't have, it says so instead. The rest
+    // are left out if there's one of those, as C# goes on to misread the lines around it. Any that are real show once it's fixed.
+    private static void ExplainErrors(List<CompilationError> errors, IReadOnlyList<string> source, ITemplateEngine engine)
+    {
+        var explained = errors.Select(i => i.LineNumber).Distinct()
+            .Where(i => i > 0 && i <= source.Count)
+            .Select(i => new CompilationError { LineNumber = i, ErrorText = engine.WhyNotCSharp(source[i - 1]) ?? "" })
+            .Where(i => i.ErrorText != "")
+            .OrderBy(i => i.LineNumber)
+            .ToList();
+
+        if (explained.Count == 0)
+            return;
+
+        errors.Clear();
+        errors.AddRange(explained);
     }
 
     private static string _runnerLocation = null;

@@ -11,7 +11,7 @@ public static class CsasmEngine
     /// <summary>
     /// An engine for a file on its own, without a project to say which CPU it's for. That's from its .cpu or .machine.
     /// </summary>
-    public static ITemplateEngine CreateEngine(IEnumerable<string> source) => CreateEngine(Target.Find(source).Cpu);
+    public static ITemplateEngine CreateEngine(IEnumerable<string> source) => CreateEngine(Target.Find(source));
 
     /// <summary>
     /// An engine for the default machine's CPU.
@@ -21,10 +21,10 @@ public static class CsasmEngine
     /// <summary>
     /// An engine for a CPU. A line that starts with one of its opcodes is code.
     /// </summary>
-    public static ITemplateEngine CreateEngine(ICpu cpu) => TemplateEngineBuilder
+    public static ITemplateEngine CreateEngine(Target target) => TemplateEngineBuilder
             .As("csasm")
             // the opcode, which can have the size of its parameter on it (lda.w)
-            .WithUnderlying(new Regex($@"^\s*(?<line>((?i)({string.Join('|', cpu.OpCodes.Keys.Select(Regex.Escape))})(\.[bwl])?(\s+.*|)))$", RegexOptions.Compiled))
+            .WithUnderlying(new Regex($@"^\s*(?<line>((?i)({string.Join('|', target.Cpu.OpCodes.Keys.Select(Regex.Escape))})(\.[bwl])?(\s+.*|)))$", RegexOptions.Compiled))
             // bmasm lines, anything that starts with a . or a ;
             .WithUnderlying(new Regex(@"^\s*(?<line>([\.;].*))$", RegexOptions.Compiled))
             // imbedded csharp, eg lda @( csharp_variable ) - https://stackoverflow.com/questions/17003799/what-are-regular-expression-balancing-groups
@@ -33,9 +33,13 @@ public static class CsasmEngine
             // messages have expressions for the debugger in them, eg .log "A is {CPU.A}"
             .WithLiteralBraces(new Regex(@"^\.(?i:log|exception)\b", RegexOptions.Compiled))
             .WithBeautifier(Beautify)
+            .WithNotCSharp(line => OtherCpu.Match(line) is { Success: true } match ? target.OpCodeElsewhere(match.Groups["code"].Value.ToLowerInvariant()) : null)
             //.WithNamespace("BM = BitMagic.TemplateEngine.X16.Helper")
             //.WithAssembly(typeof(Helper).Assembly)
             .Build();
+
+    // What would be code if the CPU had the opcode, but not C# that sets something with the same name (per = 5)
+    private static readonly Regex OtherCpu = new(@"^\s*(?<code>[a-zA-Z]\w*)(\.[bwlBWL])?(\s*;.*|\s+(?!([-+*/%|&^]|<<|>>)?=).*|)$", RegexOptions.Compiled);
 
     private static readonly Regex Label = new(@"^(\.[\w\-_]+\:)", RegexOptions.Compiled);
 
