@@ -12,6 +12,12 @@ namespace BitMagic.TemplateEngine
         ISourceResult Beautify(ISourceResult input);
         public IEnumerable<string> Namespaces { get; }
         public IEnumerable<Assembly> Assemblies { get; }
+
+        /// <summary>
+        /// For a line that was taken to be C# and doesn't compile, what's wrong if it was meant to be something else. Null if
+        /// it's just C#.
+        /// </summary>
+        string? WhyNotCSharp(string line) => null;
     }
 
     public sealed record class ProcessResult(string Code, IList<int> Map);
@@ -25,6 +31,7 @@ namespace BitMagic.TemplateEngine
         private readonly Assembly[] _assemblies;
         private readonly string[] _variablePrefixes;
         private readonly Regex[] _literalBraces;
+        private readonly Func<string, string?> _notCSharp;
 
         public string TemplateName { get; }
         public bool RequiresTidyup { get; }
@@ -33,8 +40,9 @@ namespace BitMagic.TemplateEngine
         public IEnumerable<Assembly> Assemblies => _assemblies;
 
         internal TemplateEngine(string name, IEnumerable<Regex> lineParsers, IEnumerable<(Regex Search, Regex Substitute)> inLineParsers,
-            Func<ISourceResult, ISourceResult> beautify, IEnumerable<string> namespaces, IEnumerable<Assembly> assemblies, IEnumerable<string> variablePrefixs, IEnumerable<Regex> literalBraces, bool requiresTidyup = false, string tidyMarker = "")
+            Func<ISourceResult, ISourceResult> beautify, IEnumerable<string> namespaces, IEnumerable<Assembly> assemblies, IEnumerable<string> variablePrefixs, IEnumerable<Regex> literalBraces, bool requiresTidyup = false, string tidyMarker = "", Func<string, string?>? notCSharp = null)
         {
+            _notCSharp = notCSharp ?? (_ => null);
             TemplateName = name;
             _namespaces = namespaces.ToArray();
             _lineParsers = lineParsers.ToArray();
@@ -174,5 +182,7 @@ namespace BitMagic.TemplateEngine
         }
 
         public ISourceResult Beautify(ISourceResult input) => _beautify(input);
+
+        public string? WhyNotCSharp(string line) => _notCSharp(line);
     }
 }

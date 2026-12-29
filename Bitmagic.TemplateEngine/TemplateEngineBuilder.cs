@@ -16,6 +16,8 @@ public interface ITemplateEngineBuilder
     public ITemplateEngineBuilder WithCSharpRawVariablePrefix(string variable);
     /// <summary>Lines whose { } are part of the line, rather than C# to put a value in for.</summary>
     public ITemplateEngineBuilder WithLiteralBraces(Regex search);
+    /// <summary>See ITemplateEngine.WhyNotCSharp.</summary>
+    public ITemplateEngineBuilder WithNotCSharp(Func<string, string?> notCSharp);
 }
 
 public static class TemplateEngineBuilder
@@ -38,6 +40,7 @@ public class TemplateEngineBuilderStep : ITemplateEngineBuilder
     internal List<Assembly> _assemblies = new();
     internal List<string> _prefixes = new();
     internal List<Regex> _literalBraces = new();
+    internal Func<string, string?>? _notCSharp;
 
     internal TemplateEngineBuilderStep(string name)
     {
@@ -93,8 +96,14 @@ public class TemplateEngineBuilderStep : ITemplateEngineBuilder
         return this;
     }
 
+    public ITemplateEngineBuilder WithNotCSharp(Func<string, string?> notCSharp)
+    {
+        _notCSharp = notCSharp;
+        return this;
+    }
+
     public ITemplateEngine Build()
     {
-        return new TemplateEngine(_name, _asmLines, _csharpLines, _beautify, _namespaces, _assemblies, _prefixes, _literalBraces, _requiresTidyup, _tidyMarker);
+        return new TemplateEngine(_name, _asmLines, _csharpLines, _beautify, _namespaces, _assemblies, _prefixes, _literalBraces, _requiresTidyup, _tidyMarker, _notCSharp);
     }
 }
